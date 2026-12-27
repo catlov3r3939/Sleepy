@@ -10,8 +10,19 @@
 #include <optional>
 #include <algorithm>
 #include <sstream>
+#include <iostream>
+#include <chrono>
+#include <fstream>
 
 namespace Sleepy {
+    enum AtATime {
+        AAT_ONE,
+        AAT_LOW,
+        AAT_MED,
+        AAT_HIGH,
+        AAT_THOU
+    };
+
     class Request {
         private:
             std::string path;
@@ -67,11 +78,16 @@ namespace Sleepy {
             std::unordered_map<std::string, std::string> headers;
             std::string reasonPhrase;
             std::string payload;
+            std::string filepath;
 
         public:
             Response() {
                 statusCode = 200;
                 reasonPhrase = "OK";
+            }
+
+            void setPayload(const std::string& data) {
+                payload = data;
             }
 
             void setStatus(int sc) {
@@ -95,6 +111,10 @@ namespace Sleepy {
                 reasonPhrase = phrase;
             }
 
+            void setFilepath(const std::string& filepathStr) {
+                filepath = filepathStr;
+            }
+
             std::unordered_map<std::string, std::string> getHeaderMap() {
                 return headers;
             }
@@ -115,6 +135,10 @@ namespace Sleepy {
                 return payload;
             }
 
+            std::string getFilepath() {
+                return filepath;
+            }
+
     };
 
     class Server {
@@ -123,6 +147,20 @@ namespace Sleepy {
             std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionGET;
             std::unordered_map<std::string, Sleepy::Response (*)(Sleepy::Request)> pathToFunctionPOST;
             Sleepy::Response (*func404)(void);
+            bool willPrint = false;
+
+            void printSleepy(const std::string& str) {
+                if (!willPrint)
+                    return;
+
+                auto now = std::chrono::system_clock::now();
+                std::time_t end_time = std::chrono::system_clock::to_time_t(now);
+                std::string timeAndDate = std::string(std::ctime(&end_time));
+                timeAndDate.pop_back();
+                std::string toPrint = "[" + timeAndDate + "] " + str;
+
+                std::cout << toPrint << std::endl;
+            }
 
             int createSocket(uint16_t port, int atATime) {
                 int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -130,6 +168,8 @@ namespace Sleepy {
                 if (sock < 0) {
                     return -1;
                 }
+
+                printSleepy("Socket created! Port is " + std::to_string(port) + " and amount at a time is " + std::to_string(atATime) + ".");
 
                 sockaddr_in sockAddr{};
 
@@ -141,9 +181,13 @@ namespace Sleepy {
                     return -1;
                 }
 
+                printSleepy("Socket has been binded.");
+
                 if (::listen(sock, 5) != 0) {
                     return -1;
                 }
+
+                printSleepy("Socket is currently listening.");
 
                 return sock;
             }
@@ -256,6 +300,8 @@ namespace Sleepy {
                 std::string data;
                 Sleepy::Request req;
 
+                ssize_t gotten = 0;
+
                 while (data.find("\r\n\r\n") == std::string::npos) {
                     char buffer;
                     ssize_t status = recv(socket_fd, &buffer, 1, 0);
@@ -264,7 +310,25 @@ namespace Sleepy {
                         return std::nullopt;
                     }
 
+                    gotten += status;
                     data += buffer;
+
+                    if (gotten >= 1024*16) {
+                        return std::nullopt;
+                    }
+                }
+
+                // verify packet
+                if (splitString(data, " ").size() < 3 || splitString(data, " ")[2].find("HTTP/1.1") == std::string::npos) {
+                    return std::nullopt;
+                }
+
+                if (data.find("Content-Length") != std::string::npos && data.find("Transfer-Encoding") != std::string::npos) {
+                    return std::nullopt;
+                }
+
+                if (data.find("Host: ") == std::string::npos && data.find("host: ") == std::string::npos) {
+                    return std::nullopt;
                 }
 
 
@@ -311,7 +375,11 @@ namespace Sleepy {
                     char argName[256];
                     char arg[256];
 
-                    sscanf(header.c_str(), "%255s: %255s", argName, arg);
+                    int gotten = sscanf(header.c_str(), "%255s: %255s", argName, arg);
+
+                    if (gotten != 2) {
+                        continue;
+                    }
 
                     req.set(std::string(argName), std::string(arg));
                 }
@@ -329,6 +397,10 @@ namespace Sleepy {
                     totalPayload += it.first + ": " + it.second + "\r\n";
                 }
 
+                if (res.getHeaderMap().find("Content-Length") == res.getHeaderMap().end()) {
+                    totalPayload += "Content-Length: " + std::to_string((int)res.getData().size()) + "\r\n";
+                }
+
                 totalPayload += "\r\n";
                 totalPayload += res.getData();
 
@@ -336,6 +408,10 @@ namespace Sleepy {
             }
 
         public:
+            void printDebug(bool yesno) {
+                willPrint = yesno;
+            }
+
             void get(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request)) {
                 if (pathToFunctionGET.find(path) != pathToFunctionGET.end()) {
                     pathToFunctionGET.at(path) = funct;
@@ -354,19 +430,22 @@ namespace Sleepy {
                 pathToFunctionPOST.insert({path, funct});
             }
 
-            int listen(uint16_t port, int atATime) {
+            int listen(uint16_t port, AtATime AATenum) {
                 if (port == 0) {
-                    return -1;
+                    return 1;
                 }
 
-                int sock = createSocket(port, atATime);
+                int sock = createSocket(port, (AATenum == AAT_ONE) ? 1 : (AATenum == AAT_LOW) ? 5 : (AATenum == AAT_MED) ? 50 : (AATenum == AAT_HIGH) ? 500 : ((AATenum == AAT_THOU) ? 1000 : 5));
 
                 if (sock == -1) {
-                    return -1;
+                    return 1;
                 }
 
                 while (true) {
                     int client_fd = accept(sock, NULL, NULL);
+
+                    printSleepy("Accepted Client! IP ADDR: "); // TODO: get sockaddr_in and get IP string
+
                     std::optional<Sleepy::Request> req = getHTTPPacket(client_fd);
                     Sleepy::Response res;
 
@@ -375,6 +454,7 @@ namespace Sleepy {
                     }
 
                     if (req->getType() == "GET") {
+                        printSleepy("Looks like a GET request!");
                         auto obj = pathToFunctionGET.find(req->getPath());
 
                         if (obj == pathToFunctionGET.end()) {
@@ -383,6 +463,7 @@ namespace Sleepy {
                             res = obj->second(*req);
                         }
                     } else if (req->getType() == "POST") {
+                        printSleepy("Looks like a POST request!");
                         auto obj = pathToFunctionPOST.find(req->getPath());
 
                         if (obj == pathToFunctionPOST.end()) {
@@ -392,12 +473,59 @@ namespace Sleepy {
                         }
                     }
 
+                    if (!res.getFilepath().empty()) {
+                        std::ifstream fileIn(res.getFilepath(), std::ios::in);
+
+                        if (!fileIn.is_open()) {
+                            printSleepy("FATAL! Could not open file for response. Check if path is correct or if permissions are fine.");
+                            return 1;
+                        }
+
+                        size_t fileSize;
+
+                        fileIn.seekg(0, fileIn.end);
+                        fileSize = fileIn.tellg();
+                        fileIn.seekg(0, fileIn.beg);
+
+                        res.set("Content-Length", std::to_string(fileSize));
+                        res.setPayload("");
+
+                        std::string header = responseToPacket(res);
+
+                        int headerstatus = sendAll(client_fd, header.data(), header.size());
+
+                        if (headerstatus == -1) 
+                            return 1;
+
+                        char* buffer = new char[1024 * 16];
+
+                        while (!fileIn.eof()) {
+                            fileIn.read(buffer, 1024 * 16);
+
+                            int status = sendAll(client_fd, buffer, 1024 * 16);
+
+                            if (status != 0) {
+                                delete[] buffer;
+                                return 1;
+                            }
+                        }
+
+                        delete[] buffer;
+                        fileIn.close();
+                        close(client_fd);
+
+                        continue;
+                    }
+
                     std::string fullPayload = responseToPacket(res);
                     int status = sendAll(client_fd, fullPayload.data(), fullPayload.size());
 
                     if (status == -1) {
+                        close(client_fd);
                         continue;
                     }
+
+                    printSleepy("Sent out response!");
 
                     close(client_fd);
                 }
