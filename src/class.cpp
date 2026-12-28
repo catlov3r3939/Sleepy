@@ -14,14 +14,9 @@
 #include <chrono>
 #include <fstream>
 
+#include "../lib/class.hpp"
+
 namespace Sleepy {
-    enum AtATime {
-        AAT_ONE,
-        AAT_LOW,
-        AAT_MED,
-        AAT_HIGH,
-        AAT_THOU
-    };
 
     class Request {
         private:
@@ -146,6 +141,7 @@ namespace Sleepy {
             uint16_t port;
             std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionGET;
             std::unordered_map<std::string, Sleepy::Response (*)(Sleepy::Request)> pathToFunctionPOST;
+            std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
             Sleepy::Response (*func404)(void);
             bool willPrint = false;
 
@@ -407,12 +403,38 @@ namespace Sleepy {
                 return totalPayload;
             }
 
+            void callEvent(Events ev, void* in, void* out) {
+                if (eventFuncs.find(ev) == eventFuncs.end()) {
+                    return;
+                }
+
+                void (*func)(void*, void*) = eventFuncs.at(ev);
+
+                func(in, out);
+            }
+
         public:
             void printDebug(bool yesno) {
                 willPrint = yesno;
             }
 
+            void when(Events ev, void (*func)(void*, void*)) {
+                if (eventFuncs.find(ev) == eventFuncs.end()) {
+                    eventFuncs.insert({ev, func});
+                } else {
+                    eventFuncs.at(ev) = func;
+                }
+            }
+
             void get(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request)) {
+                bool yesno = true;
+
+                callEvent(EVT_GET_DEFINE, (void*)&path, (void*)&yesno);
+
+                if (!yesno) {
+                    return;
+                }
+
                 if (pathToFunctionGET.find(path) != pathToFunctionGET.end()) {
                     pathToFunctionGET.at(path) = funct;
                     return;
@@ -422,6 +444,14 @@ namespace Sleepy {
             }
 
             void post(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request)) {
+                bool yesno = true;
+
+                callEvent(EVT_POST_DEFINE, (void*)&path, (void*)&yesno);
+
+                if (!yesno) {
+                    return;
+                }
+
                 if (pathToFunctionPOST.find(path) != pathToFunctionPOST.end()) {
                     pathToFunctionPOST.at(path) = funct;
                     return;
@@ -431,6 +461,8 @@ namespace Sleepy {
             }
 
             int listen(uint16_t port, AtATime AATenum) {
+                callEvent(EVT_LISTEN, nullptr, nullptr);
+
                 if (port == 0) {
                     return 1;
                 }
@@ -442,7 +474,18 @@ namespace Sleepy {
                 }
 
                 while (true) {
-                    int client_fd = accept(sock, NULL, NULL);
+                    sockaddr_in client_addr;
+                    socklen_t socklen = sizeof(client_addr);
+                    int client_fd = accept(sock, (sockaddr*)&client_addr, &socklen);
+
+                    bool allow = true;
+
+                    callEvent(EVT_SOCKET_CREATE, (void*)&client_addr, (void*)&allow);
+
+                    if (!allow) {
+                        close(client_fd);
+                        continue;
+                    }
 
                     printSleepy("Accepted Client! IP ADDR: "); // TODO: get sockaddr_in and get IP string
 
@@ -450,11 +493,22 @@ namespace Sleepy {
                     Sleepy::Response res;
 
                     if (!req) {
+                        callEvent(EVT_INVA, (void*)&req, nullptr);
                         continue;
                     }
 
+                    Sleepy::Request reqVal = *req;
+
                     if (req->getType() == "GET") {
                         printSleepy("Looks like a GET request!");
+
+                        callEvent(EVT_GET, (void*)&reqVal, (void*)&allow);
+
+                        if (!allow) {
+                            close(client_fd);
+                            continue;
+                        }
+
                         auto obj = pathToFunctionGET.find(req->getPath());
 
                         if (obj == pathToFunctionGET.end()) {
@@ -464,6 +518,14 @@ namespace Sleepy {
                         }
                     } else if (req->getType() == "POST") {
                         printSleepy("Looks like a POST request!");
+
+                        callEvent(EVT_POST, (void*)&reqVal, (void*)&allow);
+
+                        if (!allow) {
+                            close(client_fd);
+                            continue;
+                        }
+
                         auto obj = pathToFunctionPOST.find(req->getPath());
 
                         if (obj == pathToFunctionPOST.end()) {
