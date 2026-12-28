@@ -183,7 +183,7 @@ namespace Sleepy {
 
                 printSleepy("Socket has been binded.");
 
-                if (::listen(sock, 5) != 0) {
+                if (::listen(sock, atATime) != 0) {
                     return -1;
                 }
 
