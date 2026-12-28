@@ -502,7 +502,7 @@ namespace Sleepy {
                         while (!fileIn.eof()) {
                             fileIn.read(buffer, 1024 * 16);
 
-                            int status = sendAll(client_fd, buffer, 1024 * 16);
+                            int status = sendAll(client_fd, buffer, fileIn.gcount());
 
                             if (status != 0) {
                                 delete[] buffer;
