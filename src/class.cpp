@@ -21,8 +21,9 @@ namespace Sleepy {
     class Request {
         private:
             std::string path;
-            std::string type;
+            RequestType type;
             std::unordered_map<std::string, std::string> headers;
+            std::unordered_map<std::string, std::string> params;
             std::string data;
 
         public:
@@ -34,12 +35,12 @@ namespace Sleepy {
                 path = pathStr;
             }
 
-            std::string getType() {
+            RequestType getType() {
                 return type;
             }
 
-            void setType(const std::string& typeStr) {
-                type = typeStr;
+            void setType(const RequestType& reqt) {
+                type = reqt;
             }
 
             std::string get(const std::string& headerName) {
@@ -64,6 +65,14 @@ namespace Sleepy {
 
             std::string getData() {
                 return data;
+            }
+
+            void setParams(const std::unordered_map<std::string, std::string> p) {
+                params = p;
+            }
+
+            std::unordered_map<std::string, std::string> getParamMap() {
+                return params;
             }
     };
 
@@ -140,7 +149,7 @@ namespace Sleepy {
         private:
             uint16_t port;
             std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionGET;
-            std::unordered_map<std::string, Sleepy::Response (*)(Sleepy::Request)> pathToFunctionPOST;
+            std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionPOST;
             std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
             Sleepy::Response (*func404)(void);
             bool willPrint = false;
@@ -203,7 +212,8 @@ namespace Sleepy {
                     use.erase(0, pos + delim.size());
                 }
 
-                tokens.push_back(use);
+                if (!use.empty())
+                    tokens.push_back(use);
 
                 return tokens;
             }
@@ -327,11 +337,9 @@ namespace Sleepy {
                     return std::nullopt;
                 }
 
-
                 if (splitString(data, " ")[0] == "POST") {
-                    req.setType("POST");
+                    req.setType(RT_POST);
                     std::string totalData;
-
 
                     if (data.find("Transfer-Encoding: chunked") != std::string::npos) {
                         while (std::optional<std::string> chunk = handleChunk(socket_fd)) {
@@ -362,7 +370,7 @@ namespace Sleepy {
 
                     req.assignData(totalData);
                 } else if (splitString(data, " ")[0] == "GET") {
-                    req.setType("GET");
+                    req.setType(RT_GET);
                 }
 
                 std::vector<std::string> headers = splitString(data, "\r\n");
@@ -381,6 +389,9 @@ namespace Sleepy {
                 }
 
                 req.setPath(splitString(data, " ")[1]);
+
+                auto it = findFromPath(splitString(data, " ")[1], req.getType());
+                req.setParams(parseParameters(splitString(data, " ")[1], it->first));
 
                 return req;
             } 
@@ -411,6 +422,71 @@ namespace Sleepy {
                 void (*func)(void*, void*) = eventFuncs.at(ev);
 
                 func(in, out);
+            }
+
+            std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator findFromPath(const std::string& path, RequestType rt) {
+                std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>& toUse = (rt == RT_GET) ? pathToFunctionGET : pathToFunctionPOST;
+
+                if (path.find(":") == std::string::npos) {
+                    return toUse.find(path);
+                } else {
+                    std::vector<std::string> names = splitString(path, "/");
+                    
+                    for (auto& it : toUse) {
+                        std::vector<std::string> pathSplit = splitString(it.first, "/");
+
+                        if (it.first.find(":") == std::string::npos || pathSplit.size() != names.size()) 
+                            continue;
+
+                        std::vector<size_t> poses;
+                        int matches = 0;
+
+                        for (int i{0}; i<pathSplit.size(); i++) {
+                            if (pathSplit[i] != names[i] && pathSplit[i].find(":") == std::string::npos) {
+                                break;
+                            }
+
+                            if (pathSplit[i] == names[i]) {
+                                ++matches;
+                            }
+
+                            if (pathSplit[i] != names[i] && pathSplit[i].find(":") != std::string::npos) {
+                                poses.push_back(i);
+                            }
+                        }
+
+                        if (matches != pathSplit.size() - poses.size() || matches + poses.size() != pathSplit.size()) {
+                            continue;
+                        }
+
+                        return toUse.find(it.first);
+                    }
+
+                    return toUse.end();
+                }
+            }
+
+            std::unordered_map<std::string, std::string> parseParameters(const std::string& path, const std::string predefine) {
+                if (predefine.find(":") == std::string::npos || path.empty() || predefine.empty())
+                    return { };
+
+                std::unordered_map<std::string, std::string> toReturn;
+
+                std::vector<std::string> pathVec = splitString(path, "/");
+                std::vector<std::string> predefineVec = splitString(predefine, "/");
+
+                if (pathVec.size() != predefineVec.size())
+                    return { };
+
+                for (int i{0}; i < pathVec.size(); i++) {
+                    if (predefineVec[i].find(":") != std::string::npos) {
+                        std::string cleaned = predefineVec[i];
+                        cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), ':'), cleaned.end());
+                        toReturn.insert({ cleaned, pathVec[i] });
+                    }
+                }
+
+                return toReturn;
             }
 
         public:
@@ -499,7 +575,7 @@ namespace Sleepy {
 
                     Sleepy::Request reqVal = *req;
 
-                    if (req->getType() == "GET") {
+                    if (req->getType() == RT_GET) {
                         printSleepy("Looks like a GET request!");
 
                         callEvent(EVT_GET, (void*)&reqVal, (void*)&allow);
@@ -516,7 +592,7 @@ namespace Sleepy {
                         } else {
                             res = obj->second(*req);
                         }
-                    } else if (req->getType() == "POST") {
+                    } else if (req->getType() == RT_POST) {
                         printSleepy("Looks like a POST request!");
 
                         callEvent(EVT_POST, (void*)&reqVal, (void*)&allow);

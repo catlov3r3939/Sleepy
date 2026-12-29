@@ -29,6 +29,11 @@ enum Events {
     EVT_POST_DEFINE
 };
 
+enum RequestType {
+    RT_GET,
+    RT_POST
+};
+
 class Request {
 private:
     std::string path;
@@ -40,8 +45,8 @@ public:
     std::string getPath();
     void setPath(const std::string& pathStr);
 
-    std::string getType();
-    void setType(const std::string& typeStr);
+    RequestType getType();
+    void setType(const RequestType& typeStr);
 
     std::string get(const std::string& headerName);
     std::unordered_map<std::string, std::string> getHeaderMap();
@@ -49,6 +54,9 @@ public:
 
     void assignData(const std::string& dataParam);
     std::string getData();
+
+    void setParams(const std::unordered_map<std::string, std::string> p);
+    std::unordered_map<std::string, std::string> getParamMap();
 };
 
 class Response {
@@ -94,6 +102,8 @@ private:
     std::optional<Sleepy::Request> getHTTPPacket(int socket_fd);
     std::string responseToPacket(Sleepy::Response& res);
     void callEvent(Events ev, void* in, void* out);
+    std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator findFromPath(const std::string& path, RequestType rt);
+    std::unordered_map<std::string, std::string> parseParameters(const std::string& path, const std::string predefine);
 
 public:
     void printDebug(bool yesno);
