@@ -325,7 +325,12 @@ namespace Sleepy {
                 }
 
                 // verify packet
-                if (splitString(data, " ").size() < 3 || splitString(data, " ")[2].find("HTTP/1.1") == std::string::npos) {
+
+                if (splitString(splitString(data, "\r\n")[0], " ").size() != 3) {
+                    return std::nullopt;
+                }
+
+                if (splitString(data, " ").size() < 3 || splitString(splitString(data, "\r\n")[0], " ")[2] != "HTTP/1.1") {
                     return std::nullopt;
                 }
 
