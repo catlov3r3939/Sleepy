@@ -5,6 +5,8 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unordered_map>
 #include <vector>
 
@@ -37,9 +39,11 @@ enum RequestType {
 class Request {
 private:
     std::string path;
-    std::string type;
+    RequestType type;
     std::unordered_map<std::string, std::string> headers;
+    std::unordered_map<std::string, std::string> params;
     std::string data;
+    sockaddr_in sockAddr;
 
 public:
     std::string getPath();
@@ -57,6 +61,9 @@ public:
 
     void setParams(const std::unordered_map<std::string, std::string> p);
     std::unordered_map<std::string, std::string> getParamMap();
+
+    std::string getIPAddress();
+    void setsockaddr_in(const sockaddr_in& sa);
 };
 
 class Response {
@@ -82,16 +89,18 @@ public:
     std::string getPhrase();
     std::string getData();
     std::string getFilepath();
+    void redirectTo(const std::string& path);
 };
 
 class Server {
 private:
     uint16_t port;
     std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionGET;
-    std::unordered_map<std::string, Sleepy::Response (*)(Sleepy::Request)> pathToFunctionPOST;
+    std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionPOST;
     std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
     Sleepy::Response (*func404)(void);
     bool willPrint = false;
+    bool timeout = true;
 
     void printSleepy(const std::string& str);
     int createSocket(uint16_t port, int atATime);
@@ -100,12 +109,14 @@ private:
     int sendAll(int sock_fd, void* data, std::size_t size);
     std::optional<std::string> handleChunk(int sock_fd);
     std::optional<Sleepy::Request> getHTTPPacket(int socket_fd);
-    std::string responseToPacket(Sleepy::Response& res);
-    void callEvent(Events ev, void* in, void* out);
+    std::optional<std::string> responseToPacket(Sleepy::Response& res);
+    void callEvent(Sleepy::Events ev, void* in, void* out);
     std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator findFromPath(const std::string& path, RequestType rt);
     std::unordered_map<std::string, std::string> parseParameters(const std::string& path, const std::string predefine);
+    void abortSleepy(const std::string& why);
 
 public:
+    Server(char* argv[], int argc);
     void printDebug(bool yesno);
     void when(Events ev, void (*func)(void*, void*));
     void get(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request));

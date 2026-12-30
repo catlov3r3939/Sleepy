@@ -25,6 +25,7 @@ namespace Sleepy {
             std::unordered_map<std::string, std::string> headers;
             std::unordered_map<std::string, std::string> params;
             std::string data;
+            sockaddr_in sockAddr;
 
         public:
             std::string getPath() {
@@ -73,6 +74,17 @@ namespace Sleepy {
 
             std::unordered_map<std::string, std::string> getParamMap() {
                 return params;
+            }
+
+            std::string getIPAddress() {
+                char buffer[30];
+                inet_ntop(AF_INET, &sockAddr.sin_addr, buffer, sizeof(buffer));
+
+                return std::string(buffer);
+            }
+
+            void setsockaddr_in(const sockaddr_in& sa) {
+                sockAddr = sa;
             }
     };
 
@@ -143,6 +155,18 @@ namespace Sleepy {
                 return filepath;
             }
 
+            void redirectTo(const std::string& path) {
+                if (path.empty())
+                    return;
+                
+                this->setStatus(302);
+                this->setPhrase("Found");
+                this->set("Location", path);
+
+                this->setFilepath("");
+                this->setPayload("");
+            }
+
     };
 
     class Server {
@@ -153,6 +177,7 @@ namespace Sleepy {
             std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
             Sleepy::Response (*func404)(void);
             bool willPrint = false;
+            bool timeout = true;
 
             void printSleepy(const std::string& str) {
                 if (!willPrint)
@@ -401,7 +426,21 @@ namespace Sleepy {
                 return req;
             } 
 
-            std::string responseToPacket(Sleepy::Response& res) {
+            std::optional<std::string> responseToPacket(Sleepy::Response& res) {
+
+                if (res.getPhrase().empty()) {
+                    return std::nullopt;
+                }
+
+                if (res.getStatus() < 100 || res.getStatus() > 599) {
+                    return std::nullopt;
+                }
+
+                for (auto& it : res.getHeaderMap()) {
+                    if (it.first.find("\r\n") != std::string::npos || it.second.find("\r\n") != std::string::npos)
+                        return std::nullopt;
+                }
+
                 std::string totalPayload;
                 totalPayload += "HTTP/1.1 " + std::to_string(res.getStatus()) + " " + res.getPhrase() + "\r\n";
 
@@ -494,7 +533,26 @@ namespace Sleepy {
                 return toReturn;
             }
 
+            void abortSleepy(const std::string& why) {
+                callEvent(EVT_ABRT, (void*)&why, nullptr);
+                std::cerr << why << std::endl;
+
+                std::abort();
+            }
+
         public:
+            Server(char* argv[], int argc) {
+                std::vector<std::string> args(argv + 1, argv + argc);
+
+                if (args.size() == 1) {
+                    if (args[0] == "--no-timeout") {
+                        this->timeout = false;
+                    } else if (args[0] == "--debug") {
+                        this->willPrint = true;
+                    }
+                }
+            }
+
             void printDebug(bool yesno) {
                 willPrint = yesno;
             }
@@ -559,6 +617,12 @@ namespace Sleepy {
                     socklen_t socklen = sizeof(client_addr);
                     int client_fd = accept(sock, (sockaddr*)&client_addr, &socklen);
 
+                    timeval tv{};
+                    tv.tv_sec = 5;
+                    tv.tv_usec = 0;
+
+                    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+
                     bool allow = true;
 
                     callEvent(EVT_SOCKET_CREATE, (void*)&client_addr, (void*)&allow);
@@ -568,10 +632,15 @@ namespace Sleepy {
                         continue;
                     }
 
-                    printSleepy("Accepted Client! IP ADDR: "); // TODO: get sockaddr_in and get IP string
+                    char buffer[30];
+                    inet_ntop(AF_INET, &client_addr.sin_addr, buffer, sizeof(buffer));
+
+                    printSleepy("Accepted Client! IP ADDR: " + std::string(buffer));
 
                     std::optional<Sleepy::Request> req = getHTTPPacket(client_fd);
                     Sleepy::Response res;
+
+                    req->setsockaddr_in(client_addr);
 
                     if (!req) {
                         callEvent(EVT_INVA, (void*)&req, nullptr);
@@ -633,9 +702,13 @@ namespace Sleepy {
                         res.set("Content-Length", std::to_string(fileSize));
                         res.setPayload("");
 
-                        std::string header = responseToPacket(res);
+                        std::optional<std::string> header = responseToPacket(res);
 
-                        int headerstatus = sendAll(client_fd, header.data(), header.size());
+                        if (!header) {
+                            abortSleepy("Aborting! The given header for the response sending a file has returned INVALID response. Path: " + req->getPath());
+                        }
+
+                        int headerstatus = sendAll(client_fd, header->data(), header->size());
 
                         if (headerstatus == -1) 
                             return 1;
@@ -660,8 +733,13 @@ namespace Sleepy {
                         continue;
                     }
 
-                    std::string fullPayload = responseToPacket(res);
-                    int status = sendAll(client_fd, fullPayload.data(), fullPayload.size());
+                    std::optional<std::string> fullPayload = responseToPacket(res);
+
+                    if (!fullPayload) {
+                        abortSleepy("Aborting! Handler for a path returned invalid response! Please make sure you returned it correctly. Path: " + req->getPath());
+                    }
+
+                    int status = sendAll(client_fd, fullPayload->data(), fullPayload->size());
 
                     if (status == -1) {
                         close(client_fd);
