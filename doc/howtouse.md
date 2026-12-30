@@ -1,22 +1,18 @@
 # Using Sleepy
 
-Sleepy is a small C++ HTTP/1.1 server built on IPv4 TCP sockets. Its public API is declared in `lib/class.hpp`; the implementation is in `src/class.cpp`.
+Sleepy is a small C++ HTTP/1.1 server that listens on IPv4 TCP sockets. Include `lib/class.hpp` in your application and compile `src/class.cpp` with it.
 
-## Current source status
+## Build and run
 
-`src/class.cpp` includes `lib/class.hpp` and then defines `Request`, `Response`, and `Server` again as classes. C++ rejects these duplicate class definitions. As checked into this revision, there is no working build command or include arrangement: including `class.cpp` hits the duplicate definitions, and compiling it separately does too. The example below shows the API and intended usage, but it will work after the class definitions in `class.cpp` are converted to out-of-class method definitions.
-
-## Server setup and routes
-
-The implementation's constructor takes the process argument vector and count. It recognizes `--debug` and `--no-timeout` only when exactly one argument follows the program name. `--debug` enables timestamped messages. The `timeout` field set by `--no-timeout` is not used by the current request loop, which sets a five-second receive timeout on each accepted socket.
+Save an application such as this as `main.cpp` in the project root:
 
 ```cpp
 #include "lib/class.hpp"
 
 Sleepy::Response home(Sleepy::Request) {
     Sleepy::Response response;
-    response.set("Content-Type", "text/plain; charset=utf-8");
-    response.setPayload("Hello from Sleepy");
+    response.set("Content-Type", "text/html; charset=utf-8");
+    response.setPayload("<!doctype html><html><body><h1>Hello from Sleepy</h1></body></html>");
     return response;
 }
 
@@ -37,31 +33,52 @@ int main(int argc, char* argv[]) {
 }
 ```
 
-Register handlers with `get(path, handler)` or `post(path, handler)`. A handler takes a `Sleepy::Request` by value and returns a `Sleepy::Response` by value. Register a 404 handler before listening; `func404` is not initialized to a default handler.
+Compile and run it from the project root:
 
-`AtATime` selects the backlog passed to the listening socket: `AAT_ONE` is 1, `AAT_LOW` is 5, `AAT_MED` is 50, `AAT_HIGH` is 500, and `AAT_THOU` is 1000. It is a pending-connection queue size, not a concurrency setting. The server accepts and handles clients serially.
+```sh
+g++ -std=gnu++17 -Wall -Wextra main.cpp src/class.cpp -o sleepy
+./sleepy
+```
 
-## Request data
+Then open `http://localhost:8080/`. The server continues listening until the process is stopped. Pass `--debug` as the only command-line argument after the executable name to enable timestamped output.
 
-`Request` exposes these methods:
+## Routes
+
+Route handlers take a `Sleepy::Request` by value and return a `Sleepy::Response` by value:
+
+```cpp
+Sleepy::Response submit(Sleepy::Request request) {
+    Sleepy::Response response;
+    response.set("Content-Type", "text/plain; charset=utf-8");
+    response.setPayload("Received: " + request.getData());
+    return response;
+}
+
+server.get("/", home);
+server.post("/submit", submit);
+```
+
+Register GET routes with `get(path, handler)` and POST routes with `post(path, handler)`. Register a fallback response with `when404(handler)` before starting the server.
+
+## Reading requests
 
 | Method | Result |
 | --- | --- |
-| `getPath()` | Request target string, such as `/items?id=4` |
+| `getPath()` | Request target from the request line |
 | `getType()` | `RT_GET` or `RT_POST` |
-| `get(name)` | Stored header value; throws `std::out_of_range` when absent |
-| `getHeaderMap()` | Copy of the stored header map |
-| `getData()` | Parsed POST body, or an empty string when no body was read |
-| `getParamMap()` | Copy of the route parameter map |
-| `getIPAddress()` | Peer IPv4 address set by the server |
+| `get(name)` | A stored header value |
+| `getHeaderMap()` | A copy of all stored headers |
+| `getData()` | Parsed POST body |
+| `getParamMap()` | A copy of the parsed route parameter map |
+| `getIPAddress()` | Remote IPv4 address |
 
-`setPath`, `setType`, `set`, `assignData`, `setParams`, and `setsockaddr_in` are also public mutators. Header names are stored and looked up with exact spelling; this implementation does not normalize case. The parser recognizes GET and POST and requires an HTTP/1.1 request with a Host header. It reads POST bodies using `Content-Length` or chunked transfer encoding.
+Header lookup uses the spelling stored by the parser and throws `std::out_of_range` if the requested name is absent. The parser accepts HTTP/1.1 GET and POST requests, expects a Host header, and reads POST bodies with either `Content-Length` or chunked transfer encoding.
 
-Although `findFromPath()` contains code for colon-style route parameters, route dispatch in `listen()` looks up the raw request path directly in the route map. Parameterized paths therefore are not reliably dispatched by the current implementation. Query strings are not parsed separately.
+`setPath`, `setType`, `set`, `assignData`, `setParams`, and `setsockaddr_in` are also public `Request` methods. Route registration uses path strings, and request handlers can inspect the request target with `getPath()`.
 
-## Responses
+## Building responses
 
-`Response` starts with status `200` and phrase `OK`. Use `setStatus`, `setPhrase`, `set`, and `setPayload` to form a response:
+A new `Response` starts with status `200` and phrase `OK`. Set a status, phrase, headers, and body as needed:
 
 ```cpp
 Sleepy::Response response;
@@ -71,14 +88,24 @@ response.set("Content-Type", "text/plain; charset=utf-8");
 response.setPayload("Created successfully");
 ```
 
-The server adds `Content-Length` based on the payload unless the response already has that header. Header names are emitted as supplied. Before sending, the current source rejects an empty reason phrase, status codes outside `100` through `599`, and response headers containing CR or LF. It calls `abortSleepy()` for those invalid responses, which fires `EVT_ABRT` and then terminates the process with `std::abort()`; it does not return an HTTP error response.
+Sleepy adds `Content-Length` based on the payload size unless the response already has that header. Response status codes must be between 100 and 599, the reason phrase must be nonempty, and response headers must not contain carriage returns or line feeds. If a response does not meet these requirements, Sleepy calls the `EVT_ABRT` event and terminates the process.
 
-`setFilepath(path)` makes the server send a file instead of the in-memory payload. The path is relative to the process working directory when relative. The implementation reads the file, sets its `Content-Length`, and streams it to the client. A file open or send failure causes `listen()` to return `1`.
+Use `setFilepath(path)` to send a file as the response body. Relative paths are resolved from the process's working directory. Sleepy sets the file's `Content-Length` and streams its contents to the client.
 
-`redirectTo(path)` is a convenience method: for a nonempty path it sets status `302`, phrase `Found`, the `Location` header, and clears the file path and payload. An empty path leaves the response unchanged.
+Use `redirectTo(path)` for a 302 redirect. For a nonempty path it sets status `302`, phrase `Found`, the `Location` header, and clears the response body and file path. An empty path leaves the response unchanged.
 
-## Debugging and limits
+## Server options
 
-Call `server.printDebug(true)` to enable timestamped output, or `false` to disable it. The constructor's `--debug` option does the same.
+`Server` is constructed with `argv` and `argc`. `printDebug(true)` enables timestamped messages; `printDebug(false)` disables them. The `--debug` command-line option enables the same output.
 
-The server is a learning project, not a hardened public-facing HTTP implementation. The parser has a 16 KiB header-section limit and incomplete validation. Socket cleanup is inconsistent on error paths, unsupported methods have no dedicated response, and the request handling loop dereferences a possibly empty parsed-request optional before checking it. Invalid response data terminates the whole process. Review and fix those paths before exposing a server to untrusted traffic.
+The second argument to `listen(port, backlog)` is an `AtATime` value that sets the socket's pending connection backlog:
+
+| Value | Backlog |
+| --- | ---: |
+| `AAT_ONE` | 1 |
+| `AAT_LOW` | 5 |
+| `AAT_MED` | 50 |
+| `AAT_HIGH` | 500 |
+| `AAT_THOU` | 1000 |
+
+The backlog is not a concurrency setting. Sleepy handles accepted clients serially.
