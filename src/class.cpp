@@ -587,7 +587,9 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
         tv.tv_sec = 5;
         tv.tv_usec = 0;
 
-        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+        if (timeout) {
+            setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+        }
 
         bool allow = true;
 
@@ -606,49 +608,21 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
         std::optional<Sleepy::Request> req = getHTTPPacket(client_fd);
         Sleepy::Response res;
 
-        req->setsockaddr_in(client_addr);
-
         if (!req) {
             callEvent(EVT_INVA, (void*)&req, nullptr);
             continue;
         }
 
+        req->setsockaddr_in(client_addr);
+
         Sleepy::Request reqVal = *req;
+        std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> toUse = ((reqVal.getType() == RT_GET) ? pathToFunctionGET : pathToFunctionPOST);
+        std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator theOne = findFromPath(reqVal.getPath(), reqVal.getType());
 
-        if (req->getType() == RT_GET) {
-            printSleepy("Looks like a GET request!");
-
-            callEvent(EVT_GET, (void*)&reqVal, (void*)&allow);
-
-            if (!allow) {
-                close(client_fd);
-                continue;
-            }
-
-            auto obj = pathToFunctionGET.find(req->getPath());
-
-            if (obj == pathToFunctionGET.end()) {
-                res = func404();
-            } else {
-                res = obj->second(*req);
-            }
-        } else if (req->getType() == RT_POST) {
-            printSleepy("Looks like a POST request!");
-
-            callEvent(EVT_POST, (void*)&reqVal, (void*)&allow);
-
-            if (!allow) {
-                close(client_fd);
-                continue;
-            }
-
-            auto obj = pathToFunctionPOST.find(req->getPath());
-
-            if (obj == pathToFunctionPOST.end()) {
-                res = func404();
-            } else {
-                res = obj->second(*req);
-            }
+        if (theOne == toUse.end()) {
+            res = func404();
+        } else {
+            res = theOne->second(reqVal);
         }
 
         if (!res.getFilepath().empty()) {
