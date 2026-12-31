@@ -738,8 +738,8 @@ std::optional<std::string> Sleepy::fetchSleepy(const std::string& url) {
         }
 
         curl_easy_cleanup(curl_handle);
-        free(memstr.memory);
     } else {
+        free(memstr.memory);
         return std::nullopt;
     }
 
