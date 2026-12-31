@@ -13,6 +13,7 @@
 #include <iostream>
 #include <chrono>
 #include <fstream>
+#include <curl/curl.h>
 
 #include "../lib/class.hpp"
 
@@ -388,6 +389,11 @@ std::optional<Sleepy::Request> Sleepy::Server::getHTTPPacket(int socket_fd) {
     req.setPath(splitString(data, " ")[1]);
 
     auto it = findFromPath(splitString(data, " ")[1], req.getType());
+
+    if (it == ((req.getType() == RT_GET) ? pathToFunctionGET.end() : pathToFunctionPOST.end())) {
+        return req;
+    }
+
     req.setParams(parseParameters(splitString(data, " ")[1], it->first));
 
     return req;
@@ -438,43 +444,39 @@ void Sleepy::Server::callEvent(Events ev, void* in, void* out) {
 std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator Sleepy::Server::findFromPath(const std::string& path, RequestType rt) {
     std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>& toUse = (rt == RT_GET) ? pathToFunctionGET : pathToFunctionPOST;
 
-    if (path.find(":") == std::string::npos) {
-        return toUse.find(path);
-    } else {
-        std::vector<std::string> names = splitString(path, "/");
-        
-        for (auto& it : toUse) {
-            std::vector<std::string> pathSplit = splitString(it.first, "/");
+    std::vector<std::string> names = splitString(path, "/");
+    
+    for (auto& it : toUse) {
+        std::vector<std::string> pathSplit = splitString(it.first, "/");
 
-            if (it.first.find(":") == std::string::npos || pathSplit.size() != names.size()) 
-                continue;
+        if (it.first.find(":") == std::string::npos || pathSplit.size() != names.size()) 
+            continue;
 
-            std::vector<size_t> poses;
-            int matches = 0;
+        std::vector<size_t> poses;
+        int matches = 0;
 
-            for (int i{0}; i<pathSplit.size(); i++) {
-                if (pathSplit[i] != names[i] && pathSplit[i].find(":") == std::string::npos) {
-                    break;
-                }
-
-                if (pathSplit[i] == names[i]) {
-                    ++matches;
-                }
-
-                if (pathSplit[i] != names[i] && pathSplit[i].find(":") != std::string::npos) {
-                    poses.push_back(i);
-                }
+        for (int i{0}; i<pathSplit.size(); i++) {
+            if (pathSplit[i] != names[i] && pathSplit[i].find(":") == std::string::npos) {
+                break;
             }
 
-            if (matches != pathSplit.size() - poses.size() || matches + poses.size() != pathSplit.size()) {
-                continue;
+            if (pathSplit[i] == names[i]) {
+                ++matches;
             }
 
-            return toUse.find(it.first);
+            if (pathSplit[i] != names[i] && pathSplit[i].find(":") != std::string::npos) {
+                poses.push_back(i);
+            }
         }
 
-        return toUse.end();
+        if (matches != pathSplit.size() - poses.size() || matches + poses.size() != pathSplit.size()) {
+            continue;
+        }
+
+        return toUse.find(it.first);
     }
+
+    return toUse.find(path);
 }
 
 std::unordered_map<std::string, std::string> Sleepy::Server::parseParameters(const std::string& path, const std::string predefine) {
@@ -694,4 +696,55 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
 
 void Sleepy::Server::when404(Sleepy::Response (*func)()) {
     func404 = func;
+}
+
+std::optional<std::string> Sleepy::fetchSleepy(const std::string& url) {
+    CURL *curl_handle = curl_easy_init();
+
+    MemoryStruct memstr;
+    memstr.memory = (char *)malloc(1);
+    memstr.size = 0;
+
+    size_t (*callback)(void*, size_t, size_t, void*) = [](void *contents, size_t size, size_t nmemb, void *userp) -> size_t {
+        size_t realSize = size * nmemb;
+        MemoryStruct *mem = (MemoryStruct *)userp;
+
+        char *ptr = (char *)realloc(mem->memory, mem->size + realSize + 1);
+
+        if (ptr == NULL) {
+            return 0;
+        }
+
+        mem->memory = ptr;
+        memcpy(mem->memory + mem->size, contents, realSize);
+        mem->size += realSize;
+        mem->memory[mem->size] = '\0';
+
+        return realSize;
+    };
+
+    if (curl_handle) {
+        curl_easy_setopt(curl_handle, CURLOPT_URL, url.data());
+        curl_easy_setopt(curl_handle, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, callback);
+        curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, (void *)&memstr);
+        curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, "libcurl-agent/1.0");
+
+        CURLcode res = curl_easy_perform(curl_handle);
+
+        if (res != CURLE_OK) {
+            free(memstr.memory);
+            return std::nullopt;
+        }
+
+        curl_easy_cleanup(curl_handle);
+        free(memstr.memory);
+    } else {
+        return std::nullopt;
+    }
+
+    std::string toReturn = memstr.memory;
+    free(memstr.memory);
+
+    return toReturn;
 }
