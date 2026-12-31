@@ -15,7 +15,7 @@
 #include <fstream>
 #include <curl/curl.h>
 
-#include "../lib/class.hpp"
+#include "../lib/sleepy.hpp"
 
 std::string Sleepy::Request::getPath() {
     return path;
