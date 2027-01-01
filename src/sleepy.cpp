@@ -15,6 +15,7 @@
 #include <fstream>
 #include <curl/curl.h>
 #include <mutex>
+#include <thread>
 
 #include "../lib/sleepy.hpp"
 
@@ -218,6 +219,30 @@ std::vector<std::string> Sleepy::Server::splitString(const std::string& full, co
         tokens.push_back(use);
 
     return tokens;
+}
+
+void Sleepy::Server::expireFunction() {
+    while (true) {
+        {
+            std::lock_guard<std::mutex> lock(expireMutex);
+            std::lock_guard<std::mutex> l(sessionMutex);
+
+            for (auto it : sessions) {
+                std::string id = it.first;
+
+                if (sessionTimestamps.find(id) == sessionTimestamps.end()) {
+                    abortSleepy("This is a fatal error! This is a serious bug in Sleepy, please report this!");
+                }
+
+                if (std::chrono::steady_clock::now() - sessionTimestamps.at(id) >= std::chrono::seconds(maxAge)) {
+                    sessions.erase(id);
+                    sessionTimestamps.erase(id);
+                }
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+    }
 }
 
 int Sleepy::Server::recvAll(int sock_fd, void *buf, size_t size) {
@@ -651,6 +676,11 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
         return 1;
     }
 
+    if (auth) {
+        std::thread t(expireFunction);
+        t.detach();
+    }
+
     while (true) {
         sockaddr_in client_addr;
         socklen_t socklen = sizeof(client_addr);
@@ -695,11 +725,18 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
 
                 if (toInsert) {
                     std::lock_guard<std::mutex> lock(sessionMutex);
+                    std::lock_guard<std::mutex> l(expireMutex);
+
+                    if (sessionTimestamps.find(toInsert->first) != sessionTimestamps.end() && std::chrono::steady_clock::now() - sessionTimestamps.at(toInsert->first) >= std::chrono::seconds(maxAge)) {
+                        sessionTimestamps.erase(toInsert->first);
+                        sessions.erase(toInsert->first);
+                    }
 
                     if (sessions.find(toInsert->first) != sessions.end())
                         abortSleepy("Aborting! Strategy gave already existing session ID!");
 
                     sessions.insert({toInsert->first, toInsert->second});
+                    sessionTimestamps.insert({toInsert->first, std::chrono::steady_clock::now()});
                 }
 
                 Sleepy::Response toSend;

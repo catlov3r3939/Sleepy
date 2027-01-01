@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unordered_map>
 #include <vector>
+#include <chrono>
 
 namespace Sleepy {
 
@@ -106,21 +107,23 @@ namespace Sleepy {
         std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionPOST;
         std::unordered_map<std::string, std::function<std::unordered_map<std::string, std::string>(Sleepy::Request)>> pathToFunctionVERIFY;
         std::unordered_map<std::string, std::unordered_map<std::string, std::string>> sessions;
+        std::unordered_map<std::string, std::chrono::steady_clock::time_point> sessionTimestamps;
         std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
         Sleepy::Response (*func404)(void);
         std::function<std::optional<std::pair<std::string, std::unordered_map<std::string, std::string>>>(std::unordered_map<std::string, std::string>)> funcStrat;
-        std::function<void(Sleepy::Request&, std::unordered_map<std::string, std::unordered_map<std::string, std::string>>&)> deserializeFunc;
-        
+
         bool willPrint = false;
         bool timeout = true;
         bool auth = false;
         uint64_t maxAge = 60 * 5;
 
         std::mutex sessionMutex;
+        std::mutex expireMutex;
 
         void printSleepy(const std::string& str);
         int createSocket(uint16_t port, int atATime);
         void deserialize(Sleepy::Request& req);
+        void expireFunction();
         std::vector<std::string> splitString(const std::string& full, const std::string& delim);
         int recvAll(int sock_fd, void* buf, std::size_t size);
         int sendAll(int sock_fd, void* data, std::size_t size);
