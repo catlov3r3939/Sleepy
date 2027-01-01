@@ -52,14 +52,14 @@ namespace Sleepy {
 
     public:
         std::optional<std::unordered_map<std::string, std::string>> user;
-        
+
         std::string getPath();
         void setPath(const std::string& pathStr);
 
         RequestType getType();
         void setType(const RequestType& typeStr);
 
-        std::string get(const std::string& headerName);
+        std::optional<std::string> get(const std::string& headerName);
         std::unordered_map<std::string, std::string> getHeaderMap();
         void set(const std::string& headerName, const std::string& headerVal);
 
@@ -92,7 +92,7 @@ namespace Sleepy {
 
         std::unordered_map<std::string, std::string> getHeaderMap();
         int getStatus();
-        std::string get(const std::string& headerArg);
+        std::optional<std::string> get(const std::string& headerArg);
         std::string getPhrase();
         std::string getData();
         std::string getFilepath();
@@ -114,9 +114,13 @@ namespace Sleepy {
         bool willPrint = false;
         bool timeout = true;
         bool auth = false;
+        uint64_t maxAge = 60 * 5;
+
+        std::mutex sessionMutex;
 
         void printSleepy(const std::string& str);
         int createSocket(uint16_t port, int atATime);
+        void deserialize(Sleepy::Request& req);
         std::vector<std::string> splitString(const std::string& full, const std::string& delim);
         int recvAll(int sock_fd, void* buf, std::size_t size);
         int sendAll(int sock_fd, void* data, std::size_t size);
@@ -132,6 +136,7 @@ namespace Sleepy {
         Server(char* argv[], int argc);
         void printDebug(bool yesno);
         void allowSessions();
+        void expiresAt(const uint64_t& val);
         void when(Events ev, void (*func)(void*, void*));
         void get(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func);
         void post(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func);

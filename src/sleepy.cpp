@@ -14,6 +14,7 @@
 #include <chrono>
 #include <fstream>
 #include <curl/curl.h>
+#include <mutex>
 
 #include "../lib/sleepy.hpp"
 
@@ -33,8 +34,12 @@ void Sleepy::Request::setType(const RequestType& reqt) {
     type = reqt;
 }
 
-std::string Sleepy::Request::get(const std::string& headerName) {
-    return headers.at(headerName);
+std::optional<std::string> Sleepy::Request::get(const std::string& headerName) {
+    if (headers.find(headerName) != headers.end()) {
+        return headers.at(headerName);
+    } else {
+        return std::nullopt;
+    }
 }
 
 std::unordered_map<std::string, std::string> Sleepy::Request::getHeaderMap() {
@@ -119,8 +124,12 @@ int Sleepy::Response::getStatus() {
     return statusCode;
 }
 
-std::string Sleepy::Response::get(const std::string& headerArg) {
-    return headers.at(headerArg);
+std::optional<std::string> Sleepy::Response::get(const std::string& headerArg) {
+    if (headers.find(headerArg) != headers.end()) {
+        return headers.at(headerArg);
+    } else {
+        return std::nullopt;
+    }
 }
 
 std::string Sleepy::Response::getPhrase() {
@@ -587,8 +596,46 @@ void Sleepy::Server::localStrategy(std::function<std::optional<std::pair<std::st
     funcStrat = func;
 }
 
-void Sleepy::Server::deserialize(std::function<void(Sleepy::Request&, std::unordered_map<std::string, std::unordered_map<std::string, std::string>>&)> func) {
-    deserializeFunc = func;
+void Sleepy::Server::deserialize(Sleepy::Request& req) {
+    if (!req.get("Cookie")) {
+        req.user = std::nullopt;
+        return;
+    }
+
+    std::string headerStr = *req.get("Cookie");
+    std::vector<std::string> headerSplit = splitString(headerStr, " ");
+
+    int pos = headerSplit.size();
+
+    for (int i{0}; i < headerSplit.size(); i++) {
+        if (headerSplit[i].substr(0, strlen("SessionId=")) == "SessionId=") {
+            pos = i;
+            break;
+        }
+    }
+
+    if (pos == headerSplit.size()) {
+        req.user = std::nullopt;
+        return;
+    }
+
+    std::string SessionId;
+
+    if (headerSplit[pos].ends_with(";")) {
+        SessionId = headerSplit[pos].substr(headerSplit[pos].find("=") + 1, headerSplit[pos].find(";") - (headerSplit[pos].find("=") + 1));
+    } else {
+        SessionId = headerSplit[pos].substr(headerSplit[pos].find("=") + 1);
+    }
+
+    std::lock_guard<std::mutex> lock(sessionMutex);
+
+    if (sessions.find(SessionId) != sessions.end()) {
+        req.user = sessions.at(SessionId);
+        return;
+    } else {
+        req.user = std::nullopt;
+        return;
+    }
 }
 
 int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
@@ -647,17 +694,36 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
                 auto toInsert = funcStrat(forStrat);
 
                 if (toInsert) {
+                    std::lock_guard<std::mutex> lock(sessionMutex);
+
                     if (sessions.find(toInsert->first) != sessions.end())
                         abortSleepy("Aborting! Strategy gave already existing session ID!");
 
                     sessions.insert({toInsert->first, toInsert->second});
                 }
 
-                // send 200 OK and add cookie with session id
+                Sleepy::Response toSend;
+                toSend.setPhrase("OK");
+                toSend.setStatus(200);
+                toSend.set("Set-Cookie", "SessionId=" + toInsert->first + "; HttpOnly; Path=/; Max-Age=" + std::to_string(maxAge));
+
+                std::optional<std::string> payload = responseToPacket(toSend);
+
+                if (!payload) {
+                    abortSleepy("Something is seriously wrong with responseToPacket! This is not your fault. Report this!!!");
+                }
+
+                int status = sendAll(client_fd, payload->data(), payload->size());
+
+                if (status != 0) {
+                    abortSleepy("Aborting! Failed to send response to client. NOT YOUR FAULT! (maybe)");
+                }
+
+                close(client_fd);
                 continue;
             }
 
-            deserializeFunc(*req, sessions);
+            deserialize(*req);
         }
 
         Sleepy::Request reqVal = *req;
