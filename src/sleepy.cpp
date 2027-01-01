@@ -525,6 +525,10 @@ void Sleepy::Server::printDebug(bool yesno) {
     willPrint = yesno;
 }
 
+void Sleepy::Server::allowSessions() {
+    auth = true;
+}
+
 void Sleepy::Server::when(Events ev, void (*func)(void*, void*)) {
     if (eventFuncs.find(ev) == eventFuncs.end()) {
         eventFuncs.insert({ev, func});
@@ -533,7 +537,7 @@ void Sleepy::Server::when(Events ev, void (*func)(void*, void*)) {
     }
 }
 
-void Sleepy::Server::get(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request)) {
+void Sleepy::Server::get(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func) {
     bool yesno = true;
 
     callEvent(EVT_GET_DEFINE, (void*)&path, (void*)&yesno);
@@ -543,14 +547,14 @@ void Sleepy::Server::get(const std::string& path, Sleepy::Response (*funct)(Slee
     }
 
     if (pathToFunctionGET.find(path) != pathToFunctionGET.end()) {
-        pathToFunctionGET.at(path) = funct;
+        pathToFunctionGET.at(path) = func;
         return;
     }
 
-    pathToFunctionGET.insert({path, funct});
+    pathToFunctionGET.insert({path, func});
 }
 
-void Sleepy::Server::post(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request)) {
+void Sleepy::Server::post(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func) {
     bool yesno = true;
 
     callEvent(EVT_POST_DEFINE, (void*)&path, (void*)&yesno);
@@ -560,11 +564,31 @@ void Sleepy::Server::post(const std::string& path, Sleepy::Response (*funct)(Sle
     }
 
     if (pathToFunctionPOST.find(path) != pathToFunctionPOST.end()) {
-        pathToFunctionPOST.at(path) = funct;
+        pathToFunctionPOST.at(path) = func;
         return;
     }
 
-    pathToFunctionPOST.insert({path, funct});
+    pathToFunctionPOST.insert({path, func});
+}
+
+void Sleepy::Server::verify(const std::string& path, std::function<std::unordered_map<std::string, std::string>(Sleepy::Request)> func) {
+    if (path.empty())
+        return;
+
+    if (pathToFunctionVERIFY.find(path) == pathToFunctionVERIFY.end()) {
+        pathToFunctionVERIFY.insert({path, func});
+        return;
+    } else {
+        pathToFunctionVERIFY.at(path) = func;
+    }
+}
+
+void Sleepy::Server::localStrategy(std::function<std::optional<std::pair<std::string, std::unordered_map<std::string, std::string>>>(std::unordered_map<std::string, std::string>)> func) {
+    funcStrat = func;
+}
+
+void Sleepy::Server::deserialize(std::function<void(Sleepy::Request&, std::unordered_map<std::string, std::unordered_map<std::string, std::string>>&)> func) {
+    deserializeFunc = func;
 }
 
 int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
@@ -617,8 +641,27 @@ int Sleepy::Server::listen(uint16_t port, AtATime AATenum) {
 
         req->setsockaddr_in(client_addr);
 
+        if (auth) {
+            if (pathToFunctionVERIFY.find(req->getPath()) != pathToFunctionVERIFY.end() && req->getType() == RT_POST) {
+                std::unordered_map<std::string, std::string> forStrat = pathToFunctionVERIFY.at(req->getPath())(*req);
+                auto toInsert = funcStrat(forStrat);
+
+                if (toInsert) {
+                    if (sessions.find(toInsert->first) != sessions.end())
+                        abortSleepy("Aborting! Strategy gave already existing session ID!");
+
+                    sessions.insert({toInsert->first, toInsert->second});
+                }
+
+                // send 200 OK and add cookie with session id
+                continue;
+            }
+
+            deserializeFunc(*req, sessions);
+        }
+
         Sleepy::Request reqVal = *req;
-        std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> toUse = ((reqVal.getType() == RT_GET) ? pathToFunctionGET : pathToFunctionPOST);
+        std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>& toUse = ((reqVal.getType() == RT_GET) ? pathToFunctionGET : pathToFunctionPOST);
         std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>>::iterator theOne = findFromPath(reqVal.getPath(), reqVal.getType());
 
         if (theOne == toUse.end()) {
@@ -734,6 +777,7 @@ std::optional<std::string> Sleepy::fetchSleepy(const std::string& url) {
 
         if (res != CURLE_OK) {
             free(memstr.memory);
+            curl_easy_cleanup(curl_handle);
             return std::nullopt;
         }
 

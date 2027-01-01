@@ -51,6 +51,8 @@ namespace Sleepy {
         sockaddr_in sockAddr;
 
     public:
+        std::optional<std::unordered_map<std::string, std::string>> user;
+        
         std::string getPath();
         void setPath(const std::string& pathStr);
 
@@ -102,10 +104,16 @@ namespace Sleepy {
         uint16_t port;
         std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionGET;
         std::unordered_map<std::string, std::function<Sleepy::Response(Sleepy::Request)>> pathToFunctionPOST;
+        std::unordered_map<std::string, std::function<std::unordered_map<std::string, std::string>(Sleepy::Request)>> pathToFunctionVERIFY;
+        std::unordered_map<std::string, std::unordered_map<std::string, std::string>> sessions;
         std::unordered_map<Events, void (*)(void*, void*)> eventFuncs;
         Sleepy::Response (*func404)(void);
+        std::function<std::optional<std::pair<std::string, std::unordered_map<std::string, std::string>>>(std::unordered_map<std::string, std::string>)> funcStrat;
+        std::function<void(Sleepy::Request&, std::unordered_map<std::string, std::unordered_map<std::string, std::string>>&)> deserializeFunc;
+        
         bool willPrint = false;
         bool timeout = true;
+        bool auth = false;
 
         void printSleepy(const std::string& str);
         int createSocket(uint16_t port, int atATime);
@@ -123,9 +131,13 @@ namespace Sleepy {
     public:
         Server(char* argv[], int argc);
         void printDebug(bool yesno);
+        void allowSessions();
         void when(Events ev, void (*func)(void*, void*));
-        void get(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request));
-        void post(const std::string& path, Sleepy::Response (*funct)(Sleepy::Request));
+        void get(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func);
+        void post(const std::string& path, std::function<Sleepy::Response(Sleepy::Request)> func);
+        void verify(const std::string& path, std::function<std::unordered_map<std::string, std::string>(Sleepy::Request)> func);
+        void localStrategy(std::function<std::optional<std::pair<std::string, std::unordered_map<std::string, std::string>>>(std::unordered_map<std::string, std::string>)> func);
+        void deserialize(std::function<void(Sleepy::Request&, std::unordered_map<std::string, std::unordered_map<std::string, std::string>>&)> func);
         int listen(uint16_t port, AtATime AATenum);
         void when404(Sleepy::Response (*func)());
     };
